@@ -8,7 +8,7 @@ Research and development project for the CHPC 2026 Student Cluster Competition, 
 **Team:** CyberOps  
 **Supervisor:** Otshepeng Mabuse  
 **Project Duration:** 6 Weeks  
-**Start Date:** 19 October 2026  
+**Start Date:** 12 October 2026  
 **Final Submission:** 29 November 2026  
 **Status:** Planning & Research
 
