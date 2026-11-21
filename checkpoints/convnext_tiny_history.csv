@@ -1,0 +1,2 @@
+epoch,train_loss,val_loss,val_slice_auroc,val_slice_f1,val_patient_auroc,lr,seconds
+1,0.23839,0.19225,0.98352,0.94336,nan,1e-06,1811.87

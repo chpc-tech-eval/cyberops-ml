@@ -1,0 +1,4 @@
+
+weights/*.pt
+checkpoints/*.pt
+__pycache__/
