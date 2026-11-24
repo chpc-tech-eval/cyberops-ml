@@ -109,7 +109,12 @@ def main() -> None:
         help="Dataset split to evaluate",
     )
     parser.add_argument("--batch-size", type=int, default=32)
-    parser.add_argument("--threshold", type=float, default=0.5)
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=None,
+        help="Decision threshold (defaults to checkpoint's validation-calibrated best_threshold, else 0.50)",
+    )
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "results")
     args = parser.parse_args()
@@ -122,11 +127,12 @@ def main() -> None:
     # 1. Load checkpoint metadata & instantiate model architecture
     ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
     model_name = ckpt.get("model_name", "convnext_tiny")
+    threshold = args.threshold if args.threshold is not None else float(ckpt.get("best_threshold", 0.50))
 
     print(f"- Device       : {device}")
     print(f"- Checkpoint   : {args.checkpoint} (Epoch {ckpt.get('epoch', '?')})")
     print(f"- Architecture : {model_name}")
-    print(f"- Eval Split   : {args.split} | Threshold: {args.threshold}")
+    print(f"- Eval Split   : {args.split} | Threshold: {threshold:.2f}")
 
     model = build_model(
         model_name=model_name,
@@ -151,8 +157,9 @@ def main() -> None:
 
     # 3. Run inference & compute metrics
     pids, y_true, y_prob = run_inference(model, eval_loader, device)
-    y_pred = (y_prob >= args.threshold).astype(np.float32)
+    y_pred = (y_prob >= threshold).astype(np.float32)
 
+    slice_acc = float(np.mean(y_pred == y_true))
     slice_auroc = float(roc_auc_score(y_true, y_prob))
     slice_f1 = float(f1_score(y_true, y_pred, zero_division=0))
     slice_prec = float(precision_score(y_true, y_pred, zero_division=0))
@@ -160,6 +167,7 @@ def main() -> None:
     tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
 
     print("=== Slice-Level Test Performance ===")
+    print(f"  Slice Accuracy  : {slice_acc:.4f}")
     print(f"  Slice AUROC     : {slice_auroc:.4f}")
     print(f"  Slice F1        : {slice_f1:.4f}")
     print(f"  Slice Precision : {slice_prec:.4f}")
@@ -178,6 +186,15 @@ def main() -> None:
             f"{row['top3_mean_prob']:>11.4f}"
         )
 
+    pat_true = np.array([1 if r["true_ich_slices"] > 0 else 0 for r in patient_rows])
+    pat_scores = np.array([r["top3_mean_prob"] for r in patient_rows])
+    pat_preds = (pat_scores >= threshold).astype(int)
+    pat_acc = float(np.mean(pat_preds == pat_true))
+    pat_auroc_str = f"{roc_auc_score(pat_true, pat_scores):.4f}" if len(set(pat_true)) > 1 else "N/A (all-positive cohort)"
+    print(f"\n=== Patient-Level Top-3 Aggregation ({len(patient_rows)} Patients) ===")
+    print(f"  Patient Accuracy : {pat_acc:.4f} ({int(np.sum(pat_preds == pat_true))}/{len(patient_rows)} scans)")
+    print(f"  Patient AUROC    : {pat_auroc_str}\n")
+
     # 5. Export slice-level predictions to CSV
     args.output_dir.mkdir(parents=True, exist_ok=True)
     pred_csv = args.output_dir / f"{model_name}_{args.split}_predictions.csv"
@@ -194,7 +211,7 @@ def main() -> None:
                 "pred_label": int(pr),
             })
 
-    print(f"\nSaved slice predictions to: {pred_csv}")
+    print(f"Saved slice predictions to: {pred_csv}")
 
 
 if __name__ == "__main__":

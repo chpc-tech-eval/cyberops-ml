@@ -4,12 +4,12 @@ import sys
 import time
 from collections import defaultdict
 from pathlib import Path
-from typing import Dict
+from typing import Any, Dict
 
 import numpy as np
 import torch
 import torch.nn as nn
-from sklearn.metrics import f1_score, roc_auc_score
+from sklearn.metrics import f1_score, recall_score, roc_auc_score
 from torch.utils.data import DataLoader
 
 # Ensure project root (cyberops-ml/) is on sys.path so both `data` and `src` resolve cleanly
@@ -52,13 +52,36 @@ def compute_patient_auroc(
     return float(roc_auc_score(p_y, p_scores))
 
 
+def find_optimal_threshold(
+    y_true: np.ndarray,
+    y_prob: np.ndarray,
+    min_recall: float = 0.95,
+) -> tuple[float, float, float]:
+    """Sweep thresholds on validation set to maximize F1 while maintaining clinical recall >= min_recall."""
+    best_t, best_f1, best_rec = 0.50, -1.0, 0.0
+    fallback_t, fallback_f1, fallback_rec = 0.50, -1.0, 0.0
+
+    for t in np.arange(0.10, 0.91, 0.05):
+        preds = (y_prob >= t).astype(np.float32)
+        rec = float(recall_score(y_true, preds, zero_division=0))
+        f1 = float(f1_score(y_true, preds, zero_division=0))
+        if f1 > fallback_f1:
+            fallback_t, fallback_f1, fallback_rec = float(t), f1, rec
+        if rec >= min_recall and f1 > best_f1:
+            best_t, best_f1, best_rec = float(t), f1, rec
+
+    if best_f1 > 0:
+        return round(best_t, 2), round(best_f1, 4), round(best_rec, 4)
+    return round(fallback_t, 2), round(fallback_f1, 4), round(fallback_rec, 4)
+
+
 @torch.no_grad()
 def evaluate(
     model: nn.Module,
     loader: DataLoader,
     criterion: nn.Module,
     device: torch.device,
-) -> Dict[str, float]:
+) -> Dict[str, Any]:
     model.eval()
     total_loss = 0.0
     total_samples = 0
@@ -97,6 +120,8 @@ def evaluate(
         "slice_auroc": slice_auroc,
         "slice_f1": slice_f1,
         "patient_auroc": patient_auroc,
+        "y_true": y_true,
+        "y_prob": y_prob,
     }
 
 
@@ -135,7 +160,7 @@ def train_one_epoch(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train Week 3 2.5D ICH Classifier")
+    parser = argparse.ArgumentParser(description="Train Week 4 2.5D ICH Classifier")
     parser.add_argument(
         "--data-dir",
         type=Path,
@@ -228,21 +253,13 @@ def main() -> None:
         scheduler.step()
         elapsed = time.perf_counter() - t0
 
-        record = {
-            "epoch": epoch,
-            "train_loss": round(train_loss, 5),
-            "val_loss": round(val_metrics["loss"], 5),
-            "val_slice_auroc": round(val_metrics["slice_auroc"], 5),
-            "val_slice_f1": round(val_metrics["slice_f1"], 5),
-            "val_patient_auroc": round(val_metrics["patient_auroc"], 5),
-            "lr": round(optimizer.param_groups[0]["lr"], 7),
-            "seconds": round(elapsed, 2),
-        }
-        history.append(record)
-
         improved = ""
+        opt_thresh = None
         if val_metrics["slice_auroc"] > best_val_auroc:
             best_val_auroc = val_metrics["slice_auroc"]
+            opt_thresh, opt_f1, opt_rec = find_optimal_threshold(
+                val_metrics["y_true"], val_metrics["y_prob"], min_recall=0.95
+            )
             torch.save(
                 {
                     "epoch": epoch,
@@ -250,11 +267,25 @@ def main() -> None:
                     "model_state_dict": model.state_dict(),
                     "val_slice_auroc": best_val_auroc,
                     "val_patient_auroc": val_metrics["patient_auroc"],
+                    "best_threshold": opt_thresh,
                     "pos_weight": pos_weight_val,
                 },
                 best_ckpt_path,
             )
-            improved = "  <-- saved best"
+            improved = f"  <-- saved best (opt_thresh={opt_thresh:.2f}, val_rec={opt_rec:.4f})"
+
+        record = {
+            "epoch": epoch,
+            "train_loss": round(train_loss, 5),
+            "val_loss": round(val_metrics["loss"], 5),
+            "val_slice_auroc": round(val_metrics["slice_auroc"], 5),
+            "val_slice_f1": round(val_metrics["slice_f1"], 5),
+            "val_patient_auroc": round(val_metrics["patient_auroc"], 5),
+            "best_threshold": opt_thresh if opt_thresh is not None else "",
+            "lr": round(optimizer.param_groups[0]["lr"], 7),
+            "seconds": round(elapsed, 2),
+        }
+        history.append(record)
 
         print(
             f"Epoch {epoch:02d}/{args.epochs:02d} ({elapsed:5.1f}s) | "
