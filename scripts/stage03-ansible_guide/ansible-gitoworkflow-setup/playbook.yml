@@ -1,0 +1,29 @@
+---
+- name: Run HPL benchmark
+  hosts: all
+  vars:
+    hpl_bin_dir: "{{ hpl_bin_dir | default('/home/' + ansible_user + '/hpl/bin/compile_BLAS_MPI') }}"
+    slurm_ntasks: "{{ slurm_ntasks | default(16) }}"
+
+  tasks:
+    - name: Copy the run_hpl.sh script to the headnode
+      copy:
+        src: run_hpl.sh
+        dest: "/home/{{ ansible_user }}/run_hpl.sh"
+        mode: '0755'
+
+    - name: Run the HPL benchmark
+      # No become/sudo here on purpose: Slurm jobs should run as the
+      # unprivileged cluster user, not root, so srun accounting matches
+      # whoever actually submitted the job.
+      shell: |
+        source /home/{{ ansible_user }}/.profile
+        HPL_BIN_DIR="{{ hpl_bin_dir }}" SLURM_NTASKS="{{ slurm_ntasks }}" /home/{{ ansible_user }}/run_hpl.sh
+      args:
+        executable: /bin/bash
+
+    - name: Fetch the latest result log back to the runner
+      fetch:
+        src: "/home/{{ ansible_user }}/hpl/results/latest-ci-run.log"
+        dest: "results/"
+        flat: true
