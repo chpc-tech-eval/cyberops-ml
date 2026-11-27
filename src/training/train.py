@@ -19,6 +19,20 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from data.dataset import CQ500SliceDataset
 from src.models.architectures import build_model
+from src.evaluation.benchmark_log import append_benchmark_row
+
+
+MANIFEST_CANDIDATES = ("week3_slice_manifest.csv", "week4_slice_manifest.csv", "rsna_slice_manifest.csv")
+
+
+def resolve_manifest(data_dir: Path, manifest: Path | None) -> Path:
+    """Use --manifest if given, else the first known manifest name found in data_dir."""
+    if manifest is not None:
+        return manifest if manifest.is_absolute() else data_dir / manifest
+    for name in MANIFEST_CANDIDATES:
+        if (data_dir / name).exists():
+            return data_dir / name
+    raise FileNotFoundError(f"No manifest found in {data_dir} (looked for {', '.join(MANIFEST_CANDIDATES)}). Pass --manifest.")
 
 
 def set_seed(seed: int = 42) -> None:
@@ -164,8 +178,14 @@ def main() -> None:
     parser.add_argument(
         "--data-dir",
         type=Path,
-        default=Path.home() / "Downloads" / "Seg-CQ500_Week3_Ready",
-        help="Root directory containing week3_slice_manifest.csv and volumes_25d/",
+        default=Path.home() / "Downloads" / "Seg-CQ500_Week4_Full",
+        help="Root directory containing the slice manifest CSV and volumes_25d/",
+    )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=None,
+        help="Manifest CSV (absolute, or relative to --data-dir). Default: first of " + ", ".join(MANIFEST_CANDIDATES),
     )
     parser.add_argument(
         "--model",
@@ -182,22 +202,35 @@ def main() -> None:
     parser.add_argument(
         "--pos-weight",
         type=float,
-        default=1.637,
-        help="Positive class weight for BCEWithLogitsLoss (set <= 0 to auto-compute from train split)",
+        default=0.0,
+        help="Positive class weight for BCEWithLogitsLoss (<= 0, the default, auto-computes neg/pos from the train split)",
     )
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--weights-dir", type=str, default=str(PROJECT_ROOT / "weights"))
     parser.add_argument("--checkpoint-dir", type=Path, default=PROJECT_ROOT / "checkpoints")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--device", type=str, default="auto", choices=["auto", "cpu", "cuda"],
+                        help="Force CPU or GPU (for CPU vs GPU benchmarks)")
+    parser.add_argument("--num-threads", type=int, default=0,
+                        help="torch CPU threads (0 = PyTorch default). Set to the Slurm --cpus-per-task on HPC")
+    parser.add_argument("--bench-csv", type=Path, default=None,
+                        help="If set, append one timing row to this CSV (e.g. benchmarks/results/runs.csv)")
+    parser.add_argument("--run-tag", type=str, default="", help="Free-text label stored in the benchmark row")
     args = parser.parse_args()
 
     set_seed(args.seed)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if args.num_threads > 0:
+        torch.set_num_threads(args.num_threads)
+    if args.device == "auto":
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(args.device)
     use_amp = device.type == "cuda"
 
-    manifest_csv = args.data_dir / "week3_slice_manifest.csv"
+    manifest_csv = resolve_manifest(args.data_dir, args.manifest)
     print(f"- Device       : {device} (AMP={use_amp})")
     print(f"- Data Root    : {args.data_dir}")
+    print(f"- Manifest     : {manifest_csv.name}")
     print(f"- Architecture : {args.model}")
 
     # 1. Load datasets
@@ -246,6 +279,7 @@ def main() -> None:
     history = []
 
     print("\nStarting training...\n")
+    t_train0 = time.perf_counter()
     for epoch in range(1, args.epochs + 1):
         t0 = time.perf_counter()
         train_loss = train_one_epoch(model, train_loader, optimizer, criterion, scaler, device, use_amp)
@@ -301,6 +335,26 @@ def main() -> None:
             writer = csv.DictWriter(f, fieldnames=history[0].keys())
             writer.writeheader()
             writer.writerows(history)
+
+    total_seconds = time.perf_counter() - t_train0
+    if args.bench_csv is not None:
+        append_benchmark_row(
+            args.bench_csv,
+            stage="train",
+            model=args.model,
+            device=device,
+            batch_size=args.batch_size,
+            num_workers=args.num_workers,
+            epochs=args.epochs,
+            n_samples=len(train_ds) * args.epochs,
+            total_seconds=total_seconds,
+            amp=use_amp,
+            metric_name="best_val_slice_auroc",
+            metric_value=best_val_auroc,
+            data_dir=args.data_dir,
+            run_tag=args.run_tag,
+        )
+        print(f"Appended benchmark row to {args.bench_csv}")
 
     print(f"\nTraining complete! Best Val Slice AUROC: {best_val_auroc:.4f}")
     print(f"Saved best checkpoint : {best_ckpt_path}")

@@ -1,6 +1,7 @@
 import argparse
 import csv
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List
@@ -24,6 +25,20 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from data.dataset import CQ500SliceDataset
 from src.models.architectures import build_model
+from src.evaluation.benchmark_log import append_benchmark_row
+
+
+MANIFEST_CANDIDATES = ("week3_slice_manifest.csv", "week4_slice_manifest.csv", "rsna_slice_manifest.csv")
+
+
+def resolve_manifest(data_dir: Path, manifest: Path | None) -> Path:
+    """Use --manifest if given, else the first known manifest name found in data_dir."""
+    if manifest is not None:
+        return manifest if manifest.is_absolute() else data_dir / manifest
+    for name in MANIFEST_CANDIDATES:
+        if (data_dir / name).exists():
+            return data_dir / name
+    raise FileNotFoundError(f"No manifest found in {data_dir} (looked for {', '.join(MANIFEST_CANDIDATES)}). Pass --manifest.")
 
 
 @torch.no_grad()
@@ -92,8 +107,14 @@ def main() -> None:
     parser.add_argument(
         "--data-dir",
         type=Path,
-        default=Path.home() / "Downloads" / "Seg-CQ500_Week3_Ready",
-        help="Root directory containing week3_slice_manifest.csv and volumes_25d/",
+        default=Path.home() / "Downloads" / "Seg-CQ500_Week4_Full",
+        help="Root directory containing the slice manifest CSV and volumes_25d/",
+    )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=None,
+        help="Manifest CSV (absolute, or relative to --data-dir). Default: first of " + ", ".join(MANIFEST_CANDIDATES),
     )
     parser.add_argument(
         "--checkpoint",
@@ -117,12 +138,22 @@ def main() -> None:
     )
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "results")
+    parser.add_argument("--device", type=str, default="auto", choices=["auto", "cpu", "cuda"])
+    parser.add_argument("--num-threads", type=int, default=0, help="torch CPU threads (0 = PyTorch default)")
+    parser.add_argument("--bench-csv", type=Path, default=None,
+                        help="If set, append one inference timing row to this CSV")
+    parser.add_argument("--run-tag", type=str, default="")
     args = parser.parse_args()
+    if args.num_threads > 0:
+        torch.set_num_threads(args.num_threads)
 
     if not args.checkpoint.exists():
         raise FileNotFoundError(f"Checkpoint not found: {args.checkpoint}")
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if args.device == "auto":
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(args.device)
 
     # 1. Load checkpoint metadata & instantiate model architecture
     ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
@@ -144,7 +175,7 @@ def main() -> None:
     model = model.to(device)
 
     # 2. Load evaluation split
-    manifest_csv = args.data_dir / "week3_slice_manifest.csv"
+    manifest_csv = resolve_manifest(args.data_dir, args.manifest)
     eval_ds = CQ500SliceDataset(args.data_dir, manifest_csv, split=args.split, augment=False)
     eval_loader = DataLoader(
         eval_ds,
@@ -156,7 +187,12 @@ def main() -> None:
     print(f"- Eval Slices  : {len(eval_ds)}\n")
 
     # 3. Run inference & compute metrics
+    t_inf0 = time.perf_counter()
     pids, y_true, y_prob = run_inference(model, eval_loader, device)
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+    inference_seconds = time.perf_counter() - t_inf0
+    print(f"  Inference time  : {inference_seconds:.2f}s ({len(eval_ds) / max(inference_seconds, 1e-9):.1f} slices/s)\n")
     y_pred = (y_prob >= threshold).astype(np.float32)
 
     slice_acc = float(np.mean(y_pred == y_true))
@@ -212,6 +248,25 @@ def main() -> None:
             })
 
     print(f"Saved slice predictions to: {pred_csv}")
+
+    if args.bench_csv is not None:
+        append_benchmark_row(
+            args.bench_csv,
+            stage=f"inference_{args.split}",
+            model=model_name,
+            device=device,
+            batch_size=args.batch_size,
+            num_workers=args.num_workers,
+            epochs=1,
+            n_samples=len(eval_ds),
+            total_seconds=inference_seconds,
+            amp=False,
+            metric_name="slice_auroc",
+            metric_value=slice_auroc,
+            data_dir=args.data_dir,
+            run_tag=args.run_tag,
+        )
+        print(f"Appended benchmark row to {args.bench_csv}")
 
 
 if __name__ == "__main__":
