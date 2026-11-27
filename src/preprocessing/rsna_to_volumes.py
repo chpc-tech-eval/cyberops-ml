@@ -178,9 +178,8 @@ def choose_series(images: pd.DataFrame, n_pos: int, n_neg: int, seed: int,
         SeriesInstanceUID=("SeriesInstanceUID", "first"),
         n_images=("image_id", "size"),
         n_pos_images=("has_ich", "sum"),
-        z_list=("z", lambda s: s.to_numpy()),
+        has_gaps=("z", lambda s: series_has_gaps(s.to_numpy())),
     ).reset_index()
-    per_series["has_gaps"] = per_series["z_list"].apply(series_has_gaps)
     ok = per_series[per_series["n_images"] >= min_slices]
     if not keep_gapped:
         ok = ok[~ok["has_gaps"]]
@@ -197,7 +196,7 @@ def choose_series(images: pd.DataFrame, n_pos: int, n_neg: int, seed: int,
     n_pos, n_neg = min(n_pos, len(pos)), min(n_neg, len(neg))
     chosen = pd.concat([pos.sample(n_pos, random_state=seed), neg.sample(n_neg, random_state=seed)])
     print(f"[series] chose {n_pos} positive + {n_neg} negative patients (seed {seed})")
-    return chosen.drop(columns=["z_list"]).reset_index(drop=True)
+    return chosen.reset_index(drop=True)
 
 
 def assign_patient_splits(chosen: pd.DataFrame, seed: int, val: float = 0.15, test: float = 0.15) -> pd.DataFrame:
