@@ -47,6 +47,24 @@ def get_base_patient_id(folder_name: str) -> str:
     return match.group(1) if match else folder_name
 
 
+def check_no_burned_in_labels(ct_arr: np.ndarray, ich_arr: np.ndarray, pid: str) -> None:
+    """Stop if the CT still has the ICH mask painted into it (the old 250 HU overlay).
+
+    Real haemorrhage has varying density (about 50-90 HU). If every ICH voxel has the
+    same value, or anything above 200 HU, the CT came from the old combining_datasets.py
+    and the model input would contain the label. Rerun combining_datasets.py first.
+    """
+    if not ich_arr.any():
+        return
+    vals = ct_arr[ich_arr]
+    if float(np.std(vals)) < 1e-3 or float(np.median(vals)) >= 200.0:
+        raise RuntimeError(
+            f"{pid}: ICH voxels in the CT look burned in (median={np.median(vals):.1f} HU, "
+            f"std={np.std(vals):.3f}). This file was made by the OLD combining_datasets.py "
+            f"(250 HU overlay = label leak). Rerun src/preprocessing/combining_datasets.py, then this script."
+        )
+
+
 def resize_2d_slice(slice_2d: np.ndarray, target_size: int = 224, order: int = 1) -> np.ndarray:
     """Resize a 2D axial CT slice in-plane to (224, 224)."""
     zoom_factors = (target_size / slice_2d.shape[0], target_size / slice_2d.shape[1])
@@ -187,6 +205,9 @@ def build_clean_dataset(
     Preprocesses Seg-CQ500_Combined and/or PhysioNet CT-ICH into ONE combined 2.5D
     volume tensor per patient:
       volumes_25d/<patient_id>.npy -> shape (N_valid_slices, 3, 224, 224)
+
+    The CT must be in real HU. The 0-80 HU window is applied HERE (once). The labelmap
+    is used only for the brain mask and the has_ich label, never as pixel values.
     """
     volumes_dir = processed_dir / "volumes_25d"
     volumes_dir.mkdir(parents=True, exist_ok=True)
@@ -225,6 +246,8 @@ def build_clean_dataset(
             brain_arr = lbl_arr > 0
             # Class 2 ONLY = ground-truth hemorrhage mask
             ich_arr = lbl_arr == 2
+            # Guard against the old 250 HU overlay (label leak)
+            check_no_burned_in_labels(ct_arr, ich_arr, pid)
         else:
             # PhysioNet CT-ICH: mask > 0 is hemorrhage; derive soft-tissue brain mask (0 < HU < 100)
             ich_arr = lbl_arr > 0
