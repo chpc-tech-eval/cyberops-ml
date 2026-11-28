@@ -2,3 +2,20 @@
 weights/*.pt
 checkpoints/*.pt
 __pycache__/
+
+# Large model checkpoints & pretrained weights (stored locally / on cluster)
+*.pt
+*.pth
+checkpoints_ensemble/
+weights/
+
+# Raw & preprocessed CT datasets
+data/
+*.npy
+*.nii
+*.nii.gz
+*.zip
+
+__pycache__/
+*.py[cod]
+

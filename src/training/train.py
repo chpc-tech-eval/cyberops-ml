@@ -19,26 +19,26 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from data.dataset import CQ500SliceDataset
 from src.models.architectures import build_model
-from src.evaluation.benchmark_log import append_benchmark_row
-
-
-MANIFEST_CANDIDATES = ("week3_slice_manifest.csv", "week4_slice_manifest.csv", "rsna_slice_manifest.csv")
-
-
-def resolve_manifest(data_dir: Path, manifest: Path | None) -> Path:
-    """Use --manifest if given, else the first known manifest name found in data_dir."""
-    if manifest is not None:
-        return manifest if manifest.is_absolute() else data_dir / manifest
-    for name in MANIFEST_CANDIDATES:
-        if (data_dir / name).exists():
-            return data_dir / name
-    raise FileNotFoundError(f"No manifest found in {data_dir} (looked for {', '.join(MANIFEST_CANDIDATES)}). Pass --manifest.")
 
 
 def set_seed(seed: int = 42) -> None:
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
     np.random.seed(seed)
+
+
+def resolve_manifest(data_dir: Path) -> Path:
+    for name in ("week4_slice_manifest.csv", "week3_slice_manifest.csv"):
+        candidate = data_dir / name
+        if candidate.exists():
+            return candidate
+    raise FileNotFoundError(f"No slice manifest CSV found in {data_dir}")
+
+
+def extract_patient_ids(meta: Any) -> list[str]:
+    if isinstance(meta, dict) and "patient_id" in meta:
+        return list(meta["patient_id"])
+    return list(meta)
 
 
 def compute_patient_auroc(
@@ -102,15 +102,14 @@ def evaluate(
 
     all_labels = []
     all_probs = []
-    all_pids = []
+    all_pids: list[str] = []
 
-    for x, y, pids in loader:
+    for x, y, meta in loader:
         x = x.to(device, non_blocking=True)
         y = y.to(device, non_blocking=True)
 
         logits = model(x).squeeze(-1)
         loss = criterion(logits, y)
-
         probs = torch.sigmoid(logits)
 
         bs = x.size(0)
@@ -119,7 +118,7 @@ def evaluate(
 
         all_labels.append(y.cpu().numpy())
         all_probs.append(probs.cpu().numpy())
-        all_pids.extend(pids)
+        all_pids.extend(extract_patient_ids(meta))
 
     y_true = np.concatenate(all_labels)
     y_prob = np.concatenate(all_probs)
@@ -147,7 +146,7 @@ def train_one_epoch(
     scaler: torch.amp.GradScaler,
     device: torch.device,
     use_amp: bool,
-) -> float:
+) -> tuple[float, int]:
     model.train()
     total_loss = 0.0
     total_samples = 0
@@ -170,29 +169,23 @@ def train_one_epoch(
         total_loss += loss.item() * bs
         total_samples += bs
 
-    return total_loss / max(total_samples, 1)
+    return total_loss / max(total_samples, 1), total_samples
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train Week 4 2.5D ICH Classifier")
+    parser = argparse.ArgumentParser(description="Train ConvNeXt-Tiny 2.5D ICH Classifier (Leak-Free Cohort)")
     parser.add_argument(
         "--data-dir",
         type=Path,
         default=Path.home() / "Downloads" / "Seg-CQ500_Week4_Full",
-        help="Root directory containing the slice manifest CSV and volumes_25d/",
-    )
-    parser.add_argument(
-        "--manifest",
-        type=Path,
-        default=None,
-        help="Manifest CSV (absolute, or relative to --data-dir). Default: first of " + ", ".join(MANIFEST_CANDIDATES),
+        help="Root directory containing week4_slice_manifest.csv and volumes_25d/",
     )
     parser.add_argument(
         "--model",
         type=str,
         default="convnext_tiny",
-        choices=["convnext_tiny", "vit_base"],
-        help="Backbone architecture from MODEL_REGISTRY",
+        choices=["convnext_tiny"],
+        help="Committed ConvNeXt-Tiny backbone architecture",
     )
     parser.add_argument("--epochs", type=int, default=15)
     parser.add_argument("--batch-size", type=int, default=32)
@@ -203,37 +196,25 @@ def main() -> None:
         "--pos-weight",
         type=float,
         default=0.0,
-        help="Positive class weight for BCEWithLogitsLoss (<= 0, the default, auto-computes neg/pos from the train split)",
+        help="Positive class weight for BCEWithLogitsLoss (<= 0 auto-computes from train split)",
     )
-    parser.add_argument("--num-workers", type=int, default=0)
+    parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--weights-dir", type=str, default=str(PROJECT_ROOT / "weights"))
-    parser.add_argument("--checkpoint-dir", type=Path, default=PROJECT_ROOT / "checkpoints")
+    parser.add_argument("--checkpoint-dir", type=Path, default=PROJECT_ROOT / "checkpoints_week4")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--device", type=str, default="auto", choices=["auto", "cpu", "cuda"],
-                        help="Force CPU or GPU (for CPU vs GPU benchmarks)")
-    parser.add_argument("--num-threads", type=int, default=0,
-                        help="torch CPU threads (0 = PyTorch default). Set to the Slurm --cpus-per-task on HPC")
-    parser.add_argument("--bench-csv", type=Path, default=None,
-                        help="If set, append one timing row to this CSV (e.g. benchmarks/results/runs.csv)")
-    parser.add_argument("--run-tag", type=str, default="", help="Free-text label stored in the benchmark row")
     args = parser.parse_args()
 
     set_seed(args.seed)
-    if args.num_threads > 0:
-        torch.set_num_threads(args.num_threads)
-    if args.device == "auto":
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    else:
-        device = torch.device(args.device)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_amp = device.type == "cuda"
 
-    manifest_csv = resolve_manifest(args.data_dir, args.manifest)
+    manifest_csv = resolve_manifest(args.data_dir)
     print(f"- Device       : {device} (AMP={use_amp})")
     print(f"- Data Root    : {args.data_dir}")
     print(f"- Manifest     : {manifest_csv.name}")
     print(f"- Architecture : {args.model}")
 
-    # 1. Load datasets
+    # 1. Load leak-free datasets
     train_ds = CQ500SliceDataset(args.data_dir, manifest_csv, split="train", augment=True)
     val_ds = CQ500SliceDataset(args.data_dir, manifest_csv, split="val", augment=False)
 
@@ -255,7 +236,7 @@ def main() -> None:
         pin_memory=(device.type == "cuda"),
     )
 
-    # 2. Build model from preloaded offline weights, loss, optimizer, scheduler
+    # 2. Build ConvNeXt-Tiny from preloaded offline weights
     model = build_model(
         model_name=args.model,
         pretrained=True,
@@ -278,14 +259,22 @@ def main() -> None:
     best_val_auroc = -1.0
     history = []
 
-    print("\nStarting training...\n")
-    t_train0 = time.perf_counter()
+    print("\nStarting leak-free ConvNeXt-Tiny training...\n")
     for epoch in range(1, args.epochs + 1):
+        if device.type == "cuda":
+            torch.cuda.synchronize()
         t0 = time.perf_counter()
-        train_loss = train_one_epoch(model, train_loader, optimizer, criterion, scaler, device, use_amp)
+
+        train_loss, num_train_samples = train_one_epoch(
+            model, train_loader, optimizer, criterion, scaler, device, use_amp
+        )
         val_metrics = evaluate(model, val_loader, criterion, device)
         scheduler.step()
+
+        if device.type == "cuda":
+            torch.cuda.synchronize()
         elapsed = time.perf_counter() - t0
+        throughput = num_train_samples / max(elapsed, 1e-6)
 
         improved = ""
         opt_thresh = None
@@ -318,11 +307,12 @@ def main() -> None:
             "best_threshold": opt_thresh if opt_thresh is not None else "",
             "lr": round(optimizer.param_groups[0]["lr"], 7),
             "seconds": round(elapsed, 2),
+            "throughput_slices_sec": round(throughput, 2),
         }
         history.append(record)
 
         print(
-            f"Epoch {epoch:02d}/{args.epochs:02d} ({elapsed:5.1f}s) | "
+            f"Epoch {epoch:02d}/{args.epochs:02d} ({elapsed:5.1f}s | {throughput:5.1f} sl/s) | "
             f"Train Loss: {train_loss:.4f} | "
             f"Val Loss: {val_metrics['loss']:.4f} | "
             f"Val Slice AUROC: {val_metrics['slice_auroc']:.4f} | "
@@ -335,26 +325,6 @@ def main() -> None:
             writer = csv.DictWriter(f, fieldnames=history[0].keys())
             writer.writeheader()
             writer.writerows(history)
-
-    total_seconds = time.perf_counter() - t_train0
-    if args.bench_csv is not None:
-        append_benchmark_row(
-            args.bench_csv,
-            stage="train",
-            model=args.model,
-            device=device,
-            batch_size=args.batch_size,
-            num_workers=args.num_workers,
-            epochs=args.epochs,
-            n_samples=len(train_ds) * args.epochs,
-            total_seconds=total_seconds,
-            amp=use_amp,
-            metric_name="best_val_slice_auroc",
-            metric_value=best_val_auroc,
-            data_dir=args.data_dir,
-            run_tag=args.run_tag,
-        )
-        print(f"Appended benchmark row to {args.bench_csv}")
 
     print(f"\nTraining complete! Best Val Slice AUROC: {best_val_auroc:.4f}")
     print(f"Saved best checkpoint : {best_ckpt_path}")
