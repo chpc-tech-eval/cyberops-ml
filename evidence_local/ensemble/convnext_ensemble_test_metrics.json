@@ -1,0 +1,14 @@
+{
+  "num_models": 2,
+  "checkpoints": [
+    "checkpoints_ensemble\\seed_42\\convnext_tiny_best.pt",
+    "checkpoints_ensemble\\seed_102\\convnext_tiny_best.pt"
+  ],
+  "calibrated_threshold": 0.4,
+  "slice_auroc": 0.9287,
+  "slice_f1": 0.7808,
+  "slice_recall": 0.8616,
+  "slice_precision": 0.7139,
+  "patient_accuracy": 0.8333,
+  "patient_auroc": 1.0
+}
