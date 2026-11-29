@@ -1,0 +1,8 @@
+# The real ansible/inventory file is generated at workflow runtime (see
+# .github/workflows/run_hpl.yml) from the HEADNODE_PUBLIC_IP and SSH_USER
+# repository variables, so the public IP isn't committed to the repo.
+# This file just documents the shape it takes.
+[headnode]
+# Public/floating IP of the headnode - NOT its private cluster address
+# (10.10.10.100), which GitHub-hosted runners can't reach.
+<HEADNODE_PUBLIC_IP> ansible_user=<SSH_USER>

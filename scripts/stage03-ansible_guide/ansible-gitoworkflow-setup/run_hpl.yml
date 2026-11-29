@@ -1,0 +1,57 @@
+name: Run HPL Benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'ansible/**'
+      - '.github/workflows/run_hpl.yml'
+
+jobs:
+  ansible:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Ansible
+        run: pip install ansible
+
+      - name: Set up SSH
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+
+          # Populated from the live host key instead of a separate KNOWN_HOSTS
+          # secret - one less secret to keep in sync by hand.
+          ssh-keyscan -H "${{ vars.HEADNODE_PUBLIC_IP }}" >> ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Write the Ansible inventory
+        run: |
+          mkdir -p ansible
+          cat > ansible/inventory <<EOF
+          [headnode]
+          ${{ vars.HEADNODE_PUBLIC_IP }} ansible_user=${{ vars.SSH_USER }}
+          EOF
+
+      - name: Test SSH connection
+        run: ssh -i ~/.ssh/id_rsa "${{ vars.SSH_USER }}@${{ vars.HEADNODE_PUBLIC_IP }}" "echo Connected!"
+
+      - name: Run Ansible playbook
+        run: >
+          ansible-playbook ansible/playbook.yml -i ansible/inventory
+          -e "hpl_bin_dir=${{ vars.HPL_BIN_DIR }}"
+          -e "slurm_ntasks=${{ vars.SLURM_NTASKS }}"
+
+      - name: Upload benchmark result
+        uses: actions/upload-artifact@v4
+        with:
+          name: hpl-result
+          path: results/latest-ci-run.log
