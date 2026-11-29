@@ -1,0 +1,3 @@
+run_tag,hardware,test_slices,single_slice_auroc,single_slice_f1,single_throughput_sl_s,ensemble_slice_auroc,ensemble_slice_f1,ensemble_recall,ensemble_precision,patient_auroc_top3,patient_sensitivity
+GPU_1x_NVIDIA_A100_80GB_PCIe_compute01,NVIDIA A100 80GB PCIe (compute01),2287,0.836,0.6478,771.95,0.836,0.6487,0.6925,0.6101,0.9766,1.0
+CPU_8c_compute02,AMD EPYC-Rome 8 vCPU (compute02),2287,0.836,0.6478,34.22,0.836,0.6478,0.6911,0.6096,0.9766,1.0

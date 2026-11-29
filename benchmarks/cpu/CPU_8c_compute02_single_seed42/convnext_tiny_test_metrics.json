@@ -1,0 +1,33 @@
+{
+  "model_name": "convnext_tiny",
+  "split": "test",
+  "epoch": 11,
+  "threshold": 0.1,
+  "num_slices": 2287,
+  "num_patients": 28,
+  "inference_sec": 66.825,
+  "throughput_slices_sec": 34.22,
+  "slice_metrics": {
+    "accuracy": 0.7879,
+    "auroc": 0.8328,
+    "f1": 0.6478,
+    "precision": 0.6549,
+    "recall": 0.6408,
+    "specificity": 0.8523,
+    "tn": 1356,
+    "fp": 235,
+    "fn": 250,
+    "tp": 446
+  },
+  "patient_metrics": {
+    "accuracy": 0.8929,
+    "auroc": 0.9766,
+    "sensitivity": 1.0,
+    "specificity": 0.6667,
+    "f1": 0.9268,
+    "tn": 6,
+    "fp": 3,
+    "fn": 0,
+    "tp": 19
+  }
+}
